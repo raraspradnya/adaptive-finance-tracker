@@ -332,17 +332,26 @@ async function boot() {
   for (const [name, series] of Object.entries(d.spend)) SPEND[byName[name]] = series;
   FILES.push(...d.files);
   SEEDED = d.seeded;
+  memorySize = d.memorySize;
   Object.assign(state, { month: SEEDED - 1, reviewed: SEEDED, uploaded: SEEDED });
   render();
 }
 
-// Asks the server for the next statement. The server runs the frozen model on it live.
+// The key of a category name the server sent. Memory can return a category the user made
+// (Social, Coffee...), so look names up rather than deriving the key.
+function catKey(name) {
+  const k = CAT_KEYS.find(k => CATS[k] === name);
+  return k || addCategory(name).k;
+}
+
+// Asks the server for the next statement. The server runs the frozen model on it live, then
+// lets memory (what it learned from earlier reviews) override the label where it has a match.
 async function uploadNext() {
   const f = FILES[state.uploaded];
   state.loading = true; render();
   try {
     const rows = await (await fetch(`/api/statement?month=${f.m + 1}`)).json();
-    rows.forEach(r => addTxn({ ...r, m: f.m, base: keyOf(r.base) }));
+    rows.forEach(r => addTxn({ ...r, m: f.m, cat: catKey(r.label), base: catKey(r.base) }));
     state.uploaded++;
     clearFlags();
     const check = pending().filter(needsCheck).length;
@@ -354,6 +363,7 @@ async function uploadNext() {
 }
 
 let nextId = 1;
+let memorySize = 0;    // rows in the server's memory
 const txns = [];
 const overrides = {};  // month index -> { category: amount the user set }
 const state = {
@@ -367,7 +377,7 @@ const state = {
   loading: false       // waiting for the server to categorize an upload
 };
 
-function addTxn(o) { txns.push({ id: nextId++, ...o, cat: o.base, status: "pending", src: "auto", edited: false, changed: false }); }
+function addTxn(o) { txns.push({ id: nextId++, ...o, status: "pending", src: "auto", edited: false, changed: false }); }
 
 const money = n => "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const whole = n => Number.isInteger(n) ? "$" + n.toLocaleString("en-US") : money(n);
@@ -387,7 +397,6 @@ const curMonth = () => state.reviewed - 1;
 const pending = () => txns.filter(t => t.status === "pending");
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/* Learning is not wired in yet: every row shows the frozen model's label until the memory exists. */
 function clearFlags() { txns.forEach(t => t.changed = false); }
 
 /* ---------- spending and budgets ---------- */
@@ -562,6 +571,7 @@ function viewReview() {
       if (t.edited) tag = `<span class="tag you">Edited</span>`;
       else if (t.confirmed) tag = `<span class="tag you">Confirmed</span>`;
       else if (t.changed) tag = `<span class="tag new">Updated</span>`;
+      else if (t.path === "memory") tag = `<span class="tag new" title="Labeled from transactions you reviewed before${t.base !== t.cat ? `; the model alone said ${esc(CATS[t.base])}` : ""}">Learned</span>`;
       else if (needsCheck(t)) tag = `<span class="checkline"><span class="flag"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5"/><path d="M6 3.4v3.1M6 8.6v.01"/></svg>Check this</span><span class="yn"><button class="yes" data-act="confirm" data-id="${t.id}" title="Category is right" aria-label="Keep ${esc(CATS[t.cat])}"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.3l2.3 2.3 4.7-5"/></svg></button><button class="no" data-act="edit" data-id="${t.id}" title="Wrong, pick another category" aria-label="Wrong category, choose another"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg></button></span></span>`;
       return `<div class="row${t.changed ? " flash" : ""}${!t.changed && needsCheck(t) ? " check" : ""}">
         <div class="merch"><b>${esc(t.raw)}</b><span class="sub2">${t.date}${t.note ? ` · <span class="note">“${esc(t.note)}”</span>` : ""}</span></div>
@@ -585,7 +595,7 @@ function viewReview() {
       ${next ? `<h2>Upload your bank statement</h2>
         <p>The tracker sorts each transaction into a category. You check them before they reach your dashboard.</p>
         <button class="btn primary" data-act="upload" ${state.loading ? "disabled" : ""}>${state.loading ? "Sorting transactions…" : `Upload ${esc(next.file)}`}</button>
-        <span class="tag">Sample file, categorized live by the frozen model</span>`
+        <span class="tag">Sample file, categorized live by the frozen model and what it learned from your reviews (${plural(memorySize, "row")} in memory)</span>`
       : `<h2>You’re all caught up</h2><p>All the sample statements are uploaded and reviewed.</p>`}
     </section>
     <section class="card"><div class="listhead"><h2>Past uploads</h2></div>${done}</section>`;
@@ -597,7 +607,8 @@ const DIR_ICON = {
   out: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 10 10 2M4.5 2H10v5.5"/></svg>'
 };
 const amtCell = t => `<div class="amt ${t.credit ? "in" : "out"}" aria-label="${t.credit ? "Money in" : "Money out"} ${money(t.amt)}"><span class="dir" title="${t.credit ? "Money in" : "Money out"}">${DIR_ICON[t.credit ? "in" : "out"]}</span><span>${t.credit ? "+" : "−"}${money(t.amt)}</span></div>`;
-const needsCheck = t => t.src === "auto" && !t.edited && !t.confirmed && t.conf < 0.6;
+// The server flags a row when memory has no answer and the frozen model is unsure.
+const needsCheck = t => t.src === "auto" && !t.edited && !t.confirmed && t.flagged;
 
 function budgetMonth() { return state.budgetTab === "this" ? curMonth() : curMonth() + 1; }
 function setProg(m, k) {
@@ -727,14 +738,7 @@ document.addEventListener("click", e => {
   else if (act === "adjust") { state.view = "budget"; state.budgetTab = "this"; }
   else if (act === "upload") { if (!state.loading) uploadNext(); return; }
   else if (act === "confirm") { txns.find(x => x.id === +el.dataset.id).confirmed = true; }
-  else if (act === "save-review") {
-    const list = pending(), m = list[0].m;
-    if (list.some(needsCheck)) return;
-    list.forEach(t => t.status = "reviewed");
-    clearFlags();
-    state.reviewed = m + 1; state.month = m; state.view = "dashboard"; state.budgetTab = "this";
-    toast(`${list.length} transactions added to ${MONTHS[m]}.`);
-  }
+  else if (act === "save-review") { if (!state.loading) saveReview(); return; }
   else if (act === "edit") { const t = txns.find(x => x.id === +el.dataset.id); state.modal = { id: t.id, cat: t.cat, adding: false, draft: "", err: "" }; }
   else if (act === "close") state.modal = null;
   else if (act === "pick-cat") state.modal.cat = el.dataset.k;
@@ -789,6 +793,29 @@ document.addEventListener("keydown", e => {
     }
   }
 });
+
+// Sends the final labels to the server, which stores the corrected and answered rows in memory.
+async function saveReview() {
+  const list = pending(), m = list[0].m;
+  if (list.some(needsCheck)) return;
+  state.loading = true; render();
+  try {
+    const res = await fetch("/api/review", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ month: m + 1, rows: list.map(t => ({ txnId: t.txnId, label: CATS[t.cat] })) })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error);
+    memorySize = d.memorySize;
+    list.forEach(t => t.status = "reviewed");
+    clearFlags();
+    state.reviewed = m + 1; state.month = m; state.view = "dashboard"; state.budgetTab = "this";
+    toast(`${list.length} transactions added to ${MONTHS[m]}. Learned from ${plural(d.stored, "row")}; memory now holds ${plural(memorySize, "row")}.`);
+  } catch (e) {
+    toast("Couldn’t save the review. Is src/server.py still running?");
+  }
+  state.loading = false; render();
+}
 
 function saveEdit() {
   const m = state.modal, t = txns.find(x => x.id === m.id);

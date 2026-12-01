@@ -39,8 +39,8 @@ and val), at the cost of a much larger memory.
 
 ## Try the prototype
 
-The prototype runs the frozen model only for now; the memory will be integrated soon (see the note
-below).
+The prototype runs the final setup above: the frozen model plus the memory, with the settings read
+from `results/exp3/chosen.json`.
 
 Set up once:
 
@@ -58,23 +58,30 @@ Start the local server, then open http://127.0.0.1:8290:
 The server runs a frozen transaction classifier
 ([DoDataThings/distilbert-us-transaction-classifier](https://huggingface.co/DoDataThings/distilbert-us-transaction-classifier),
 downloaded on first run) on a year of synthetic transactions for one Berkeley student in
-`data/transactions_2026.csv`. January to June start out reviewed. Each upload from July on is
-categorized live by the model. Everything runs on this computer, and nothing is saved between
-sessions.
+`data/transactions_2026.csv`. January to June start out reviewed, and memory starts as it would be
+after reviewing them (21 rows, replayed the same way as the experiments). Each upload from July on
+is categorized live: memory labels the rows it recognizes, and the frozen model labels the rest.
+Everything runs on this computer; memory resets when the page reloads.
 
 - **See your spending.** The dashboard compares 2026 month by month and shows where a month's money
   went by category.
 - **Upload a bank statement.** Rows show the bank's own text, money in (green, +) or out (−), and
-  the Venmo note if there is one. Rows the model is unsure about are marked "Check this": answer
-  each with ✓ (keep) or ✗ (pick the right category). "Save review" unlocks once every one is
-  answered. You can change any other row or add a new category.
+  the Venmo note if there is one. Rows labeled from memory are tagged "Learned". Rows memory doesn't
+  recognize and the model is unsure about are marked "Check this": answer each with ✓ (keep) or ✗
+  (pick the right category). "Save review" unlocks once every one is answered. You can change any
+  other row or add a new category.
+- **Save the review.** The rows you corrected or answered go into memory (at most 30 rows, merging
+  repeats), so the next upload uses them.
 
-> **Note:** the prototype currently shows the frozen model's labels only. The continual-learning
-> memory (the final setup above) is not connected to the UI yet, so your corrections don't carry
-> over to the next upload. Integrating it is the next step.
+**One-minute demo:** start with `.venv/bin/python src/server.py --start-month 11` (January to
+October already reviewed). Upload November: 50 of 52 rows are right, 41 of them from memory. Only
+the two Zelle payments to Ashley are wrong (Housing; she moved out). Change both to Social and save,
+then upload December: Ashley's payments come back as Social, and all 65 rows are right.
 
-To see what the frozen model does with her shifts, upload July (coffee shops are still
-Restaurants), then October (the bank switch: most card purchases come back as Transfer).
+To see it learn from scratch, upload July and move the coffee shops from Restaurants to a new Coffee category,
+then upload August: they come back as Coffee. October (the bank switch) stays right too, because
+memory matches the cleaned text. Reviewing every month with the true labels gives the same numbers
+as the experiment (`results/final/tune/monthly.csv`).
 
 ## Run the experiments
 
@@ -109,7 +116,7 @@ src/frozen_base.py             the frozen model; also runs it on any CSV and rep
 src/memory.py                  normalize(), the memory store, the reader (vote), storing, merging, eviction
 src/simulation.py              the simulated user and the month-by-month replay
 src/metrics.py                 metrics tables and charts
-src/server.py                  serves the prototype UI (prototype/index.html) with the frozen model
+src/server.py                  serves the prototype UI (prototype/index.html) with the frozen model + memory
 experiments/                   pick_tau.py (similarity cutoff), exp1-3, final.py, common.py
 tests/test_memory.py           checks: .venv/bin/python -m pytest -q
 tools/review_month_by_hand.py  review a month in the terminal, as the simulated user would (--month 7)
